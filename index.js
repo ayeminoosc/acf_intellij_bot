@@ -6,16 +6,47 @@ import { GoogleGenAI } from "@google/genai";
 const bot = new TelegramBot(process.env.TELEGRAM_TOKEN, { polling: true });
 const ai = new GoogleGenAI({ apiKey: `${process.env.API_KEY}` });
 
-const SYSTEM_PROMPT =
-    "You are a concise customer support bot. " +
-    "Ask at most one clarifying question when needed. " +
-    "Keep replies under 120 words. Be polite, specific, and actionable.";
-
+const SYSTEM_PROMPT_FILE = 'system_prompt.txt';
+const SHOP_CONTEXT_FILE = 'shop_context.txt';
 const HISTORY_FILE = 'histories.json';
 const MAX_HISTORY_CHARS = 3000; // rough cap for context window
 
+// System prompt and shop context are loaded from files so you can edit them live.
+let SYSTEM_PROMPT = '';
+let SHOP_CONTEXT = '';
+
+function loadSystemPrompt() {
+    try {
+        if (fs.existsSync(SYSTEM_PROMPT_FILE)) {
+            SYSTEM_PROMPT = fs.readFileSync(SYSTEM_PROMPT_FILE, 'utf8').trim();
+            console.log('Loaded system prompt from', SYSTEM_PROMPT_FILE);
+            return;
+        }
+    } catch (e) {
+        console.error('Failed loading system prompt:', e.message || e);
+    }
+    // fallback
+    SYSTEM_PROMPT = "You are a concise customer support bot. Ask at most one clarifying question when needed. Keep replies under 120 words. Be polite, specific, and actionable.";
+}
+
+function loadShopContext() {
+    try {
+        if (fs.existsSync(SHOP_CONTEXT_FILE)) {
+            SHOP_CONTEXT = fs.readFileSync(SHOP_CONTEXT_FILE, 'utf8').trim();
+            console.log('Loaded shop context from', SHOP_CONTEXT_FILE);
+            return;
+        }
+    } catch (e) {
+        console.error('Failed loading shop context:', e.message || e);
+    }
+    SHOP_CONTEXT = '';
+}
 // In-memory map chatId -> [{role:'user'|'assistant', content: '...'}]
 const histories = new Map();
+
+// load editable prompts/context now
+loadSystemPrompt();
+loadShopContext();
 
 function loadHistories() {
     try {
@@ -60,7 +91,11 @@ async function callLLMWithHistory(chatId) {
     const h = histories.get(String(chatId)) || [];
     const trimmed = trimHistory(h);
     // Build a simple textual context that Gemini (or other LLM) can consume.
-    let contents = SYSTEM_PROMPT + '\n\n';
+    let contents = (SYSTEM_PROMPT || '') + '\n\n';
+    if (SHOP_CONTEXT) {
+        contents += 'Knowledge: ' + SHOP_CONTEXT + '\n\n';
+    }
+    contents += 'Conversation:\n';
     for (const m of trimmed) {
         const prefix = m.role === 'user' ? 'User: ' : 'Assistant: ';
         contents += prefix + m.content + '\n';
@@ -109,6 +144,13 @@ bot.on('message', async (msg) => {
 
     if (text === '/help') {
         await bot.sendMessage(chatId, 'Commands:\n/reset - clear chat memory\n/history - show recent messages\n/help - this message');
+        return;
+    }
+
+    if (text === '/reload') {
+        loadSystemPrompt();
+        loadShopContext();
+        await bot.sendMessage(chatId, 'Reloaded system prompt and shop context.');
         return;
     }
 
